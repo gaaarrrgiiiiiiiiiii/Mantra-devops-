@@ -46,6 +46,8 @@ services:
       IKI_LOCAL_STORAGE_PATH: /tmp/mantra-storage
       IKI_S3_BUCKET: ${IKI_S3_BUCKET:?Set IKI_S3_BUCKET in .env}
       AWS_REGION: ${AWS_REGION:-us-east-1}
+    volumes:
+      - documentdata:/tmp/mantra-storage
     depends_on:
       db:
         condition: service_healthy
@@ -116,6 +118,7 @@ services:
 
 volumes:
   pgdata:
+  documentdata:
   grafanadata:
   caddy_data:
   caddy_config:

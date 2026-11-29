@@ -1,5 +1,6 @@
 """Real PostgreSQL acceptance; tests create/drop only their random databases."""
 import asyncio
+import io
 import json
 import os
 from pathlib import Path
@@ -57,7 +58,10 @@ def settings_for(url, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_fresh_postgres_migration_ingestion_native_retrieval_and_restart(postgres_url, tmp_path, monkeypatch):
+@pytest.mark.parametrize('storage_mode', ['local', 's3'])
+async def test_fresh_postgres_migration_ingestion_native_retrieval_and_restart(
+    postgres_url, tmp_path, monkeypatch, storage_mode
+):
     await upgrade(postgres_url)
     await upgrade(postgres_url)
 
@@ -65,7 +69,28 @@ async def test_fresh_postgres_migration_ingestion_native_retrieval_and_restart(p
         raise AssertionError('PostgreSQL must use native retrieval, not the Python fallback')
 
     monkeypatch.setattr('app.repository.application_level_search', forbidden_fallback)
-    app = create_app(settings_for(postgres_url, tmp_path))
+    settings = settings_for(postgres_url, tmp_path)
+    if storage_mode == 's3':
+        import boto3
+        from botocore.exceptions import ClientError
+
+        objects = {}
+
+        class FixtureS3:
+            def put_object(self, *, Bucket, Key, Body):
+                objects[(Bucket, Key)] = Body
+
+            def get_object(self, *, Bucket, Key):
+                try:
+                    return {'Body': io.BytesIO(objects[(Bucket, Key)])}
+                except KeyError as exc:
+                    raise ClientError({'Error': {'Code': 'NoSuchKey'}}, 'GetObject') from exc
+
+        monkeypatch.setattr(boto3, 'client', lambda service: FixtureS3())
+        settings = settings.model_copy(update={'storage_backend': 's3', 's3_bucket': 'fixture-mantra'})
+
+    headers = {'X-API-Key': 'test-only-key'}
+    app = create_app(settings)
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test', headers={'X-API-Key': 'test-only-key'}) as client:
             uploaded = await client.post('/api/documents/upload', files={'file': ('test.txt', PAYLOAD.encode(), 'text/plain')})
@@ -87,8 +112,20 @@ async def test_fresh_postgres_migration_ingestion_native_retrieval_and_restart(p
         async with app.state.engine.connect() as connection:
             assert await connection.scalar(text('SELECT count(*) FROM document_chunks WHERE embedding IS NOT NULL AND ts_content IS NOT NULL')) > 0
             assert await connection.scalar(text('SELECT count(*) FROM semantic_query_cache WHERE query_embedding IS NOT NULL')) > 0
-    async with app.router.lifespan_context(app):
-        assert await app.state.repository.count_documents() == 1
+    restarted = create_app(settings)
+    async with restarted.router.lifespan_context(restarted):
+        assert await restarted.state.repository.count_documents() == 1
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=restarted), base_url='http://test', headers=headers
+        ) as client:
+            raw = await client.get(f'/api/documents/{document_id}/raw')
+            assert raw.status_code == 200 and raw.content == PAYLOAD.encode()
+            answer = await client.post('/api/copilot/ask', json={'question': 'How should the P-205B bearing be repaired?'})
+            assert answer.status_code == 200, answer.text
+            assert any(citation['document_id'] == document_id for citation in answer.json()['citations'])
+            if storage_mode == 's3':
+                objects.clear()
+                assert (await client.get(f'/api/documents/{document_id}/raw')).status_code == 404
 
 
 @pytest.mark.asyncio

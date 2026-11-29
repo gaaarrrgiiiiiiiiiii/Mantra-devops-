@@ -70,7 +70,7 @@ def test_image_ocr_runtime_dependencies(client, monkeypatch):
     from PIL import Image, ImageDraw, ImageFont
     monkeypatch.setattr(client.app.state.ingestion.settings, 'max_upload_bytes', 10 * 1024 * 1024)
     image = Image.new('RGB', (900, 110), 'white')
-    font = ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf', 32)
+    font = ImageFont.load_default(size=32)
     ImageDraw.Draw(image).text((15, 25), 'Pump P-205B bearing failure', font=font, fill='black')
     stream = BytesIO()
     image.save(stream, format='PNG')

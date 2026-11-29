@@ -11,6 +11,7 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr poppler-utils fonts-dejavu-core && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir --upgrade pip setuptools==84.2.1 wheel==0.48.0
 RUN useradd -m -u 1001 appuser
+RUN install -d -o appuser -g appuser /tmp/mantra-storage
 COPY --from=builder /root/.local /home/appuser/.local
 COPY app/ ./app/
 COPY regulatory_framework.json ./regulatory_framework.json
