@@ -320,7 +320,12 @@ export const ask = (question: string) =>
   );
 
 export const getGraph = () => json(GraphSchema, fetch(apiUrl("/api/knowledge-graph")));
-export const health = () => fetch(apiUrl("/api/health")).then((r) => r.json());
+export async function readiness(signal: AbortSignal) {
+  const response = await fetch(apiUrl("/api/ready"), { signal });
+  if (!response.ok || (await response.json()).status !== "ready") {
+    throw new Error("Mantra is not ready");
+  }
+}
 
 export const getRCA = (equipmentTag: string) =>
   json(RCAReportSchema, fetch(apiUrl(`/api/maintenance/rca/${encodeURIComponent(equipmentTag)}`), { method: "POST" }));

@@ -16,7 +16,7 @@ The repository includes the application and its AWS delivery platform: Terraform
 | Failure intelligence | Inspect incidents, similar records and patterns supported by the configured provider mode. |
 | Administration | Inspect document and request information, ingestion failures and reprocessing. |
 
-The Ingest page includes three sample PDFs about pump **P-205B**, compressor **K-330** and incident **INC-2026-050**. Ingest them, then ask **“What happened to P-205B?”** or **“How are P-205B and K-330 connected?”** Open the cited sources to inspect the supporting evidence.
+Mantra includes three sample PDFs about pump **P-205B**, compressor **K-330** and incident **INC-2026-050**. Choose a sample question on **Ask** to index its matching PDF and see the citations. To explore the full set in the graph, RCA, or compliance views, use **Ingest all 3** on the Ingest page.
 
 The backend supports deterministic operation and optional model providers. Provider and embedding settings are documented in [backend/README.md](backend/README.md). Some analysis depends on the selected provider and available documents.
 
@@ -63,6 +63,10 @@ flowchart TD
 | CloudWatch agent | Host/container logs and configured host metrics |
 
 This is a single-host deployment. Jenkins and the application share EC2 resources; the architecture does not provide multi-host failover.
+
+### When the AWS instance needs to be running
+
+Start the existing Mantra EC2 instance for the hosted application, Jenkins delivery, host monitoring, and scheduled database backups. GitHub Actions, local Compose with `IKI_STORAGE_BACKEND=local`, and Terraform configuration validation can run while the EC2 instance is stopped. S3 and ECR are separate managed services. Starting the existing instance resumes the documented stack without provisioning a second host.
 
 ## Infrastructure as code: Terraform
 
@@ -187,7 +191,7 @@ docker compose up -d --no-build
 docker compose ps
 ```
 
-Local raw document storage in this mode is not configured as durable production storage. Use the S3-backed deployment for production document persistence. Never run disposable tests against production volumes.
+Local Compose stores original documents in the `documentdata` volume, so downloads survive backend container replacement. If an older local installation wrote files directly into the backend container, copy its `/tmp/mantra-storage` directory before recreating the container and populate the new volume. Use S3 for production document persistence and retain both the database and its corresponding objects when preparing a recovery environment.
 
 Database revisions live in [backend/migrations/](backend/migrations/). Production disables automatic schema creation with `IKI_AUTO_CREATE_SCHEMA=false`. Alembic upgrades run before API startup; native retrieval migrations backfill saved vectors and create search indexes. Detailed database/provider instructions are in [backend/README.md](backend/README.md).
 
@@ -263,6 +267,8 @@ sudo bash scripts/verify-backup-restore.sh s3://BUCKET/backups/SELECTED_BACKUP.s
 
 The restore drill does not replace the production database. Retain and verify backups before recovery operations. Use a previous compatible immutable image for application rollback; migrations are forward-only, so an image rollback does not undo database changes. Ansible preserves previous protected configuration at `/root/mantra-previous-release.env` after successful migration.
 
+Before a schema-changing release, restore a recent backup to an isolated staging database and use a staging S3 bucket with synthetic documents. Upload a fixture with the candidate, record its document ID, then run the previous backend image against the migrated staging database with the matching frontend checkout. Verify readiness, the raw download and a new cited answer for that document. If compatibility fails, use a forward fix or plan a separate database recovery with the operator.
+
 On EC2, from an authorized source checkout:
 
 ```bash
@@ -300,4 +306,4 @@ terraform -chdir=terraform validate
 docker compose --env-file .env.example config --quiet
 ```
 
-For backend tests use the dependencies/environment in the [CI workflow](.github/workflows/ci-cd.yml), including disposable PostgreSQL for database integration tests. [scripts/test-runtime-image.sh](scripts/test-runtime-image.sh) tests the exact backend image using an isolated database and cleans up its test resources. [scripts/validate-containers.sh](scripts/validate-containers.sh) exercises a disposable full stack and recovery paths; run it outside `/opt/mantra` and preserve production volumes.
+For backend tests use the dependencies/environment in the [CI workflow](.github/workflows/ci-cd.yml), including disposable PostgreSQL for database integration tests. [scripts/test-runtime-image.sh](scripts/test-runtime-image.sh) tests the exact backend image, including original downloads and citations after restart with the local adapter and a stubbed S3 client. [scripts/validate-containers.sh](scripts/validate-containers.sh) starts a uniquely named Compose project, exercises authenticated upload and retrieval across container recreation, and verifies the synthetic row in a disposable restore. Run it outside `/opt/mantra`.

@@ -1,4 +1,6 @@
+import asyncio
 import os
+from contextlib import closing
 from pathlib import Path
 from typing import Protocol
 
@@ -8,6 +10,8 @@ class StorageBackend(Protocol):
 
     async def read(self, storage_uri: str) -> bytes: ...
 
+    async def delete(self, storage_uri: str) -> None: ...
+
 
 class LocalStorage:
     def __init__(self, base_path: str) -> None:
@@ -15,6 +19,9 @@ class LocalStorage:
         self.base_path.mkdir(parents=True, exist_ok=True)
 
     async def store(self, document_id: str, filename: str, payload: bytes) -> str:
+        return await asyncio.to_thread(self._store, document_id, filename, payload)
+
+    def _store(self, document_id: str, filename: str, payload: bytes) -> str:
         safe_name = sanitize_filename(filename)
         document_dir = self.base_path / document_id
         document_dir.mkdir(parents=True, exist_ok=True)
@@ -26,9 +33,16 @@ class LocalStorage:
         if not storage_uri.startswith("local://"):
             raise ValueError("Unsupported local storage URI")
         path = Path(storage_uri.removeprefix("local://"))
-        if not path.exists() or not path.is_file():
+        return await asyncio.to_thread(self._read, path)
+
+    def _read(self, path: Path) -> bytes:
+        if not path.is_file():
             raise FileNotFoundError("Stored document not found")
         return path.read_bytes()
+
+    async def delete(self, storage_uri: str) -> None:
+        path = Path(storage_uri.removeprefix("local://"))
+        await asyncio.to_thread(path.unlink, missing_ok=True)
 
 
 class S3Storage:
@@ -46,16 +60,36 @@ class S3Storage:
     async def store(self, document_id: str, filename: str, payload: bytes) -> str:
         safe_name = sanitize_filename(filename)
         key = "/".join(part for part in [self.prefix, document_id, safe_name] if part)
-        self.client.put_object(Bucket=self.bucket, Key=key, Body=payload)
+        await asyncio.to_thread(self.client.put_object, Bucket=self.bucket, Key=key, Body=payload)
         return f"s3://{self.bucket}/{key}"
 
     async def read(self, storage_uri: str) -> bytes:
+        bucket, key = self._location(storage_uri)
+        return await asyncio.to_thread(self._read, bucket, key)
+
+    async def delete(self, storage_uri: str) -> None:
+        bucket, key = self._location(storage_uri)
+        await asyncio.to_thread(self.client.delete_object, Bucket=bucket, Key=key)
+
+    def _location(self, storage_uri: str) -> tuple[str, str]:
         if not storage_uri.startswith("s3://"):
             raise ValueError("Unsupported S3 storage URI")
-        bucket_and_key = storage_uri.removeprefix("s3://")
-        bucket, key = bucket_and_key.split("/", 1)
-        response = self.client.get_object(Bucket=bucket, Key=key)
-        return response["Body"].read()
+        bucket, _, key = storage_uri.removeprefix("s3://").partition("/")
+        if not bucket or not key:
+            raise ValueError("S3 storage URI must contain a bucket and key")
+        return bucket, key
+
+    def _read(self, bucket: str, key: str) -> bytes:
+        from botocore.exceptions import ClientError
+
+        try:
+            response = self.client.get_object(Bucket=bucket, Key=key)
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") in {"404", "NoSuchKey", "NotFound"}:
+                raise FileNotFoundError("Stored document not found") from exc
+            raise
+        with closing(response["Body"]) as body:
+            return body.read()
 
 
 def create_storage_backend(
@@ -74,4 +108,4 @@ def create_storage_backend(
 def sanitize_filename(filename: str) -> str:
     base = os.path.basename(filename or "uploaded-document")
     cleaned = "".join(char if char.isalnum() or char in {".", "-", "_"} else "_" for char in base)
-    return cleaned or "uploaded-document"
+    return cleaned if cleaned not in {"", ".", ".."} else "uploaded-document"

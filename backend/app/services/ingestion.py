@@ -1,6 +1,9 @@
+import asyncio
 import hashlib
+import logging
 from datetime import datetime, timezone
 from uuid import uuid4
+from sqlalchemy.exc import IntegrityError
 
 from ..config import Settings
 from ..errors import UploadTooLargeError
@@ -18,6 +21,7 @@ from .parsers import DependencyUnavailableError, DocumentParseError, DocumentPar
 # the file. UploadTooLargeError and the empty-payload check are NOT retryable
 # without a different file, so they're deliberately excluded from the queue.
 RETRYABLE_INGESTION_ERRORS = (UnsupportedFormatError, DependencyUnavailableError, DocumentParseError, ValueError)
+logger = logging.getLogger(__name__)
 
 
 class IngestionService:
@@ -78,9 +82,8 @@ class IngestionService:
     async def _parse_and_index(
         self, filename: str, content_type: str, payload: bytes, content_hash: str
     ) -> DocumentResponse:
-        parsed = self.parser.parse(filename, content_type, payload)
+        parsed = await asyncio.to_thread(self.parser.parse, filename, content_type, payload)
         document_id = str(uuid4())
-        storage_uri = await self.storage.store(document_id, filename, payload)
         chunks = self.chunker.chunk_pages(document_id, parsed.pages)
         if not chunks:
             raise ValueError("No extractable text found in document")
@@ -90,6 +93,7 @@ class IngestionService:
         ]
 
         entities = self.entity_extractor.extract_from_chunks(chunks, document_id=document_id)
+        storage_uri = await self.storage.store(document_id, filename, payload)
         document = DocumentResponse(
             id=document_id,
             status="indexed",
@@ -106,7 +110,17 @@ class IngestionService:
             chunks=chunks,
             entities=entities,
         )
-        return await self.repository.add_document(document)
+        try:
+            return await self.repository.add_document(document)
+        except IntegrityError:
+            duplicate = await self.repository.find_duplicate(content_hash)
+            if duplicate is None or duplicate.id == document.id:
+                raise
+            try:
+                await self.storage.delete(storage_uri)
+            except Exception:
+                logger.warning("Could not remove redundant upload %s", document.id, exc_info=True)
+            return duplicate.model_copy(update={"status": "duplicate", "duplicate_of": duplicate.id})
 
     async def _record_new_failure(self, filename: str, content_type: str, payload: bytes, error_message: str) -> None:
         failure_id = str(uuid4())

@@ -1,17 +1,8 @@
 import { useRef, useState } from "react";
 import { Upload, FileText, Loader2, AlertCircle, Sparkles, Download } from "lucide-react";
 import { uploadDoc, type Doc, type Entity } from "../lib/api";
+import { ingestSample, SAMPLE_DOCUMENTS } from "../lib/samples";
 import { cn } from "../lib/utils";
-
-// Ready-made cross-referenced demo documents (a P-205B pump / K-330 compressor
-// story) served from the app's own /samples folder. One click ingests them
-// through the exact same upload flow as a judge's own file — nothing is
-// pre-seeded, the entities/graph/RCA/compliance/failures all come from these.
-const SAMPLES = [
-  { file: "sample_1_work_order_P-205B.pdf", label: "Work order — Pump P-205B", note: "seal failure, OISD-154" },
-  { file: "sample_2_inspection_K-330.pdf", label: "Inspection — Compressor K-330", note: "vibration, PESO" },
-  { file: "sample_3_incident_INC-2026-050.pdf", label: "Incident — INC-2026-050", note: "links P-205B ↔ K-330" },
-];
 
 function EntityChip({ e }: { e: Entity }) {
   const isTag = e.entity_type === "EQUIPMENT_TAG";
@@ -57,10 +48,7 @@ export function Ingest() {
     setError(null);
     for (const name of files) {
       try {
-        const res = await fetch(`/samples/${name}`);
-        if (!res.ok) throw new Error(`could not load ${name}`);
-        const blob = await res.blob();
-        const doc = await uploadDoc(new File([blob], name, { type: "application/pdf" }));
+        const doc = await ingestSample(name);
         setDocs((d) => [doc, ...d.filter((x) => x.id !== doc.id)]);
       } catch (err) {
         setError(`${name}: ${(err as Error).message}`);
@@ -105,7 +93,7 @@ export function Ingest() {
           <Sparkles className="size-4 text-primary" />
           <span className="text-sm font-medium">Try it with sample documents</span>
           <button
-            onClick={() => loadSamples(SAMPLES.map((s) => s.file))}
+            onClick={() => loadSamples(SAMPLE_DOCUMENTS.map((s) => s.file))}
             disabled={busy}
             className="ml-auto inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
           >
@@ -119,7 +107,7 @@ export function Ingest() {
           <span className="font-mono text-foreground"> K-330</span>, and check Compliance & Failures.
         </p>
         <ul className="flex flex-col divide-y divide-border rounded-md border border-border">
-          {SAMPLES.map((s) => (
+          {SAMPLE_DOCUMENTS.map((s) => (
             <li key={s.file} className="flex items-center gap-2 px-3 py-2">
               <FileText className="size-3.5 shrink-0 text-muted-foreground" />
               <span className="text-sm">{s.label}</span>
